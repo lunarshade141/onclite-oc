@@ -88,7 +88,7 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
             DTC_EXT=/usr/bin/dtc
-            KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type -Wno-error=called-object-type"
+            KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type"
           )
 
           make -C kernel O=out "${COMMON_ARGS[@]}" onclite-perf_defconfig
@@ -96,7 +96,7 @@ jobs:
           kernel/scripts/config --file kernel/out/.config --disable CC_STACKPROTECTOR_STRONG --disable CC_STACKPROTECTOR_REGULAR --enable CC_STACKPROTECTOR_NONE
 
           make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
-          make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" V=1 Image.gz-dtb
+          make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" Image.gz-dtb
 
           ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
 
