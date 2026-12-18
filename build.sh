@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# Build an overclocked onclite (Redmi 7 / Y3, SDM632) kernel and package it
-# as an AnyKernel3 zip. Run inside WSL2/Ubuntu, not Git Bash.
+# Build an overclocked onclite (Redmi 7 / Y3, SDM632) kernel with Clang 14
+# (r450784e) + GNU binutils and package it as an AnyKernel3 zip.
+# Run inside WSL2/Ubuntu or a Linux VM.
 #
-#   LEVEL=safe   ./build.sh
-#   LEVEL=max    ./build.sh
+#   LEVEL=safe ./build.sh      LEVEL=max ./build.sh
 #
 # Env:
-#   LEVEL   safe | high | max                      (default: safe)
-#           safe = 2.016 GHz + GPU 725, stock volts
-#           high = 2.208 GHz (1.065 V) + GPU 800
-#           max  = 2.208 GHz (1.10 V)  + GPU 825 + LDO 800 mV
-#   GPU     725 | 800 | 825   optional override of LEVEL's GPU ceiling
-#   CPU     2016 | 2208       optional override of LEVEL's CPU ceiling
-#   BRANCH  kernel branch                          (default: lineage-21)
-#   REPO    kernel repo                            (default: LineageOS)
-#   WORK    build directory                        (default: ./work)
-#   JOBS    parallel jobs                          (default: nproc)
-#   BOOT_IMG  stock boot.img or LineageOS zip; when set, the script
-#             repacks it into boot-onclite-oc-<level>.img
+#   LEVEL     safe | high | max            (default: safe)
+#   GPU       725 | 800 | 825              optional override
+#   CPU       2016 | 2208                  optional override
+#   BRANCH    kernel branch                (default: lineage-24.0)
+#   REPO      kernel repo                  (default: lunarshade141 fork)
+#   WORK      build directory              (default: ./work)
+#   JOBS      parallel jobs                (default: nproc)
+#   CLANG_DIR path to an existing clang-r450784e (its bin/ is added to PATH)
+#   CLANG_URL tarball URL for clang-r450784e (used if CLANG_DIR is unset)
+#   BOOT_IMG  stock boot.img or ROM zip -> also repacks boot-onclite-oc-<level>.img
 set -euo pipefail
 
 LEVEL="${LEVEL:-safe}"
@@ -29,18 +27,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-case "$(uname -s)" in
-    Linux) ;;
-    *) die "run this in WSL2 or a Linux VM (make/gcc are required)" ;;
-esac
+[ "$(uname -s)" = Linux ] || die "run this in WSL2 or a Linux VM"
 
-for tool in git make python3 bc bison flex zip; do
-    command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool (apt install build-essential bc bison flex libssl-dev libelf-dev zip)"
+for tool in git make python3 bc bison flex zip curl dtc aarch64-linux-gnu-gcc; do
+    command -v "$tool" >/dev/null 2>&1 || die "missing tool: $tool
+  sudo apt install build-essential bc bison flex libssl-dev libelf-dev zip curl \\
+       device-tree-compiler gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi"
 done
 
 mkdir -p "$WORK"
 WORK="$(cd "$WORK" && pwd)"
 
+# ---- kernel source ---------------------------------------------------------
 if [ ! -d "$WORK/kernel/.git" ]; then
     say "cloning $REPO ($BRANCH)"
     git clone --depth 1 --single-branch -b "$BRANCH" "$REPO" "$WORK/kernel"
@@ -48,61 +46,82 @@ else
     say "reusing $WORK/kernel"
 fi
 
+# ---- overclock patches -----------------------------------------------------
 say "applying overclock patches: $LEVEL"
 PATCH_ARGS=(--level "$LEVEL")
-if [ -n "${GPU:-}" ]; then PATCH_ARGS+=(--gpu "$GPU"); fi
-if [ -n "${CPU:-}" ]; then PATCH_ARGS+=(--cpu "$CPU"); fi
+[ -n "${GPU:-}" ] && PATCH_ARGS+=(--gpu "$GPU")
+[ -n "${CPU:-}" ] && PATCH_ARGS+=(--cpu "$CPU")
 python3 "$SCRIPT_DIR/apply_oc.py" "$WORK/kernel" "${PATCH_ARGS[@]}"
 
-say "building Image.gz-dtb"
+# ---- toolchain: Clang r450784e (Clang 14) -----------------------------------
+if [ -n "${CLANG_DIR:-}" ]; then
+    export PATH="$CLANG_DIR/bin:$PATH"
+elif [ -n "${CLANG_URL:-}" ]; then
+    if [ ! -x "$WORK/clang/bin/clang" ]; then
+        say "fetching clang from $CLANG_URL"
+        mkdir -p "$WORK/clang"
+        curl -fL --retry 3 -o "$WORK/clang.tar.gz" "$CLANG_URL"
+        tar -xzf "$WORK/clang.tar.gz" -C "$WORK/clang"
+    fi
+    export PATH="$WORK/clang/bin:$PATH"
+fi
+command -v clang >/dev/null || die "clang not found. Set CLANG_DIR or CLANG_URL (clang-r450784e)"
+clang --version | head -1
+clang --version | grep -q 'clang version 14' || printf 'warning: clang is not 14.x\n' >&2
+
+# ---- build ------------------------------------------------------------------
+# No LLVM_IAS=1. LLVM=1 is kept as requested; 4.9 Makefiles ignore it, so
+# CC=clang is also passed explicitly (otherwise gcc would be used!).
+MAKE_ARGS=(
+    O=out
+    ARCH=arm64
+    SUBARCH=arm64
+    LLVM=1
+    LLVM_IAS=0
+    CC=clang
+    LD=aarch64-linux-gnu-ld
+    CLANG_TRIPLE=aarch64-linux-gnu-
+    CROSS_COMPILE=aarch64-linux-gnu-
+    CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+    DTC_EXT=dtc
+    KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type"
+)
+
 cd "$WORK/kernel"
 
-if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
-    TOOLCHAIN=gcc
-    MAKE_ARGS=(ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
-else
-    TOOLCHAIN=clang
-    if [ ! -d "$WORK/proton-clang" ]; then
-        say "aarch64-linux-gnu-gcc not found, fetching proton-clang"
-        git clone --depth 1 https://github.com/kdrag0n/proton-clang.git "$WORK/proton-clang"
-    fi
-    export PATH="$WORK/proton-clang/bin:$PATH"
-    MAKE_ARGS=(ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-)
-fi
+say "defconfig"
+make "${MAKE_ARGS[@]}" onclite-perf_defconfig 2>&1 | tee "$WORK/config.log"
 
-say "toolchain: $TOOLCHAIN"
-make O=out "${MAKE_ARGS[@]}" onclite-perf_defconfig
-make O=out "${MAKE_ARGS[@]}" -j"$JOBS" Image.gz-dtb
+# 4.9 + Clang LTO/CFI/SCS does not build
+scripts/config --file out/.config \
+    --disable LTO_CLANG --disable CFI_CLANG --disable SHADOW_CALL_STACK
+
+say "olddefconfig (resolve symbols from the 5.4 backports)"
+make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$WORK/config.log"
+
+say "building Image.gz-dtb"
+make -j"$JOBS" Image.gz-dtb "${MAKE_ARGS[@]}" 2>&1 | tee "$WORK/build.log"
 
 IMAGE="$WORK/kernel/out/arch/arm64/boot/Image.gz-dtb"
-[ -f "$IMAGE" ] || die "build finished but $IMAGE is missing"
+[ -f "$IMAGE" ] || die "build finished but $IMAGE is missing (see $WORK/build.log)"
 
+# ---- package ----------------------------------------------------------------
 if [ -n "${BOOT_IMG:-}" ]; then
     say "repacking boot image"
     OUT_IMG="$WORK/boot-onclite-oc-${LEVEL}.img"
     python3 "$SCRIPT_DIR/repack_boot.py" "$BOOT_IMG" "$IMAGE" "$OUT_IMG"
-
     say "done"
     printf 'image: %s\n' "$OUT_IMG"
-    printf 'next : patch this img with Kitsune Mask, then flash it to boot in recovery\n'
     printf 'rollback: reflash the stock boot.img you backed up before testing\n'
 else
-    say "BOOT_IMG not set, packaging AnyKernel3 zip instead"
-    if [ ! -d "$WORK/AnyKernel3/.git" ]; then
+    say "BOOT_IMG not set, packaging AnyKernel3 zip"
+    [ -d "$WORK/AnyKernel3/.git" ] || \
         git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git "$WORK/AnyKernel3"
-    fi
-
     cp "$SCRIPT_DIR/anykernel.sh" "$WORK/AnyKernel3/anykernel.sh"
     cp "$IMAGE" "$WORK/AnyKernel3/Image.gz-dtb"
-
     OUT="$WORK/onclite-oc-${LEVEL}.zip"
     rm -f "$OUT"
-    (
-        cd "$WORK/AnyKernel3"
-        zip -r9 "$OUT" . -x ".git/*" "README.md" "*.zip"
-    )
-
+    ( cd "$WORK/AnyKernel3" && zip -r9 "$OUT" . -x ".git/*" "README.md" "*.zip" )
     say "done"
     printf 'zip: %s\n' "$OUT"
-    printf 'for a raw boot.img, set BOOT_IMG=/path/to/boot.img and re-run\n'
 fi
