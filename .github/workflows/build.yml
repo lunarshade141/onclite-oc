@@ -51,13 +51,12 @@ jobs:
         run: |
           python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
-      - name: Fetch AOSP Clang (r584948)
+      - name: Fetch AOSP Clang (r584948b)
         run: |
-          URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r584948-15682573/clang-r584948.tar.gz"
-          curl -fL --retry 3 -o clang.tar.gz "$URL"
-          mkdir -p tc
-          tar -xzf clang.tar.gz -C tc
-          ls -l tc/bin/clang tc/bin/ld.lld tc/bin/llvm-objdump
+          git clone --depth 1 --branch clang-r584948b \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+            tc
+          ls -l tc/clang-r584948b/bin/clang tc/clang-r584948b/bin/ld.lld
 
       - name: Diagnostics
         run: |
