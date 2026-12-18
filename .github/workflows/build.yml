@@ -51,6 +51,15 @@ jobs:
         run: |
           python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
+      - name: Fix BPF jumptable for Clang
+        run: |
+          # Fix 1: Remove __annotate_jump_table attribute that breaks Clang
+          sed -i 's/__annotate_jump_table//g' kernel/kernel/bpf/core.c
+
+          # Fix 2: Force at least one address-taken label to satisfy Clang's indirect goto check
+          # Add a dummy &&label expression inside __bpf_prog_run
+          sed -i '/static unsigned int ___bpf_prog_run/,/^}/ s/{/{\n\t\tvoid *dummy_label = \&\&default_label;\n\t\t(void)dummy_label;/' kernel/kernel/bpf/core.c
+
       - name: Fetch Clang (r547379)
         run: |
           URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r547379-13174946/clang-r547379.tar.gz"
