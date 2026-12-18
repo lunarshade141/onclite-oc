@@ -60,6 +60,11 @@ jobs:
           # Add a dummy &&label expression inside __bpf_prog_run
           sed -i '/static unsigned int ___bpf_prog_run/,/^}/ s/{/{\n\t\tvoid *dummy_label = \&\&default_label;\n\t\t(void)dummy_label;/' kernel/kernel/bpf/core.c
 
+      - name: Fix typec_ssmux_config DTC error
+        run: |
+          sed -i 's|/\*typec_ssmux_config: typec_ssmux_config|typec_ssmux_config: typec_ssmux_config|' kernel/arch/arm64/boot/dts/qcom/msm8953-pinctrl.dtsi
+          sed -i 's|bias-disable; }; }; };\*/|bias-disable; }; }; };|' kernel/arch/arm64/boot/dts/qcom/msm8953-pinctrl.dtsi
+          
       - name: Fetch Clang (r547379)
         run: |
           URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r547379-13174946/clang-r547379.tar.gz"
