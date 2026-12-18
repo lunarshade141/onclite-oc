@@ -169,6 +169,13 @@ jobs:
           "$RUNNER_TEMP/kmake" olddefconfig 2>&1 | tee -a config.log
           grep -E 'LTO|CFI|CC_STACKPROTECTOR' "$cfg" | tee -a config.log || true
 
+       - name: Patch DTS (CI-only workaround for missing lcdb regulators)
+        run: |
+          DTS=arch/arm64/boot/dts/qcom/msm8953-mdss.dtsi
+          sed -i 's|lab-supply = <&lcdb_ldo_vreg>;|/* lab-supply = <\&lcdb_ldo_vreg>; */|' "$DTS"
+          sed -i 's|ibb-supply = <&lcdb_ncp_vreg>;|/* ibb-supply = <\&lcdb_ncp_vreg>; */|' "$DTS"
+          grep -n 'lcdb_ldo_vreg\|lcdb_ncp_vreg' "$DTS" || true
+          
       - name: Build Image.gz-dtb
         run: |
           "$RUNNER_TEMP/kmake" -j"$(nproc)" Image.gz-dtb 2>&1 | tee build.log
