@@ -91,8 +91,13 @@ def write(root: Path, rel: str, text: str) -> None:
 
 def prop_pattern(name: str) -> re.Pattern:
     # Matches: name = <..>, <..>, <..>;
+    # Allow whitespace/newlines inside the property name, because the
+    # A17 DTS wraps long names like "qcom,cpufreq-\ntable-4".
+    escaped = re.escape(name)
+    escaped = escaped.replace(r"\-\s*", r"\-\s*")  # keep for clarity
+    escaped = escaped.replace(r"\-", r"\-\s*").replace(r"\,", r"\,\s*")
     return re.compile(
-        rf"({re.escape(name)}\s*=\s*)((?:<[^>]*>\s*,?\s*)+);",
+        rf"({escaped}\s*=\s*)((?:<[^>]*>\s*,?\s*)+);",
         re.S,
     )
 
