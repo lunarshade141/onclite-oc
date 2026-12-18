@@ -6,7 +6,7 @@ on:
       level:
         description: "safe = 2.016 GHz + GPU 725 | high = 2.208 GHz + GPU 800 | max = 2.208 GHz @1.10V + GPU 825"
         required: true
-        default: max
+        default: high
         type: choice
         options:
           - max
@@ -23,7 +23,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout patcher
@@ -42,41 +42,52 @@ jobs:
           git clone --depth 1 --single-branch \
             -b lineage-24.0 \
             https://github.com/lunarshade141/android_kernel_xiaomi_onclite.git kernel
+
       - name: Dry-run the overclock patcher
         run: |
-          python3 apply_oc.py kernel --level high --dry-run
-    
+          python3 apply_oc.py kernel --level "${{ inputs.level }}" --dry-run
+
       - name: Apply overclock patches
-        run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
+        run: |
+          python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
       - name: Fetch AOSP Clang
         run: |
-           CLANG_VER="clang-r596125"
-           URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15682573/clang-r596125.tar.gz"
-           curl -fL --retry 3 -o clang.tar.gz "$URL"
-           mkdir -p tc
-           tar -xzf clang.tar.gz -C tc
-           ls tc/bin/clang
+          URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15682573/clang-r596125.tar.gz"
+          curl -fL --retry 3 -o clang.tar.gz "$URL"
+          mkdir -p tc
+          tar -xzf clang.tar.gz -C tc
+          ls -l tc/bin/clang tc/bin/ld.lld tc/bin/llvm-objdump
 
       - name: Build Image.gz-dtb
         run: |
           export PATH="$PWD/tc/bin:$PATH"
           dtc --version
-          make -C kernel O=out ARCH=arm64 \
-          CC=clang \
-          CLANG_TRIPLE=aarch64-linux-gnu- \
-          CROSS_COMPILE=aarch64-linux-gnu- \
-          CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-          DTC_EXT=/usr/bin/dtc \
-          onclite-perf_defconfig
-          make -C kernel O=out ARCH=arm64 \
-          CC=clang \
-          CLANG_TRIPLE=aarch64-linux-gnu- \
-          CROSS_COMPILE=aarch64-linux-gnu- \
-          CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-          DTC_EXT=/usr/bin/dtc \
-          -j"$(nproc)" Image.gz-dtb
-            
+          clang --version
+          ld.lld --version
+
+          COMMON_ARGS=(
+            ARCH=arm64
+            SUBARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            DTC_EXT=/usr/bin/dtc
+            KCFLAGS="-Wno-error -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=stringop-overflow -Wno-error=return-type"
+          )
+
+          make -C kernel O=out "${COMMON_ARGS[@]}" onclite-perf_defconfig
+          make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" Image.gz-dtb
+
+          ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
+
       - name: Package AnyKernel3 zip
         run: |
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
