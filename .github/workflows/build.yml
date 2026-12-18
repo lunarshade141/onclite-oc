@@ -47,6 +47,13 @@ jobs:
         run: |
           python3 apply_oc.py kernel --level "${{ inputs.level }}" --dry-run
 
+      - name: Patch stack protector check
+        run: |
+          if [ -f kernel/scripts/gcc-x86_64-has-stack-protector.sh ]; then
+            sed -i 's/-fstack-protector/-fno-PIE -fstack-protector/g' \
+              kernel/scripts/gcc-x86_64-has-stack-protector.sh
+          fi
+          
       - name: Apply overclock patches
         run: |
           python3 apply_oc.py kernel --level "${{ inputs.level }}"
@@ -84,6 +91,12 @@ jobs:
           )
 
           make -C kernel O=out "${COMMON_ARGS[@]}" onclite-perf_defconfig
+
+          scripts/config --file out/.config \
+            --disable CC_STACKPROTECTOR_STRONG \
+            --disable CC_STACKPROTECTOR_REGULAR
+          make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
+          
           make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" Image.gz-dtb
 
           ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
