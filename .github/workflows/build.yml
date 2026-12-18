@@ -61,6 +61,7 @@ jobs:
 
       - name: Diagnostics
         run: |
+          export PATH="$PWD/tc/bin:$PATH"
           df -h
           free -m
           ld.lld --version
