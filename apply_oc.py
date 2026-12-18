@@ -461,6 +461,45 @@ def restore(root: Path, state: dict) -> None:
     print(f"restored from {backup_dir}")
 
 
+def resolve_paths(root: Path) -> None:
+    """If a default path is wrong, search for the file that holds the anchor."""
+    global DTS, REG, CLK
+    for var, needle, patterns in (
+        ("DTS", "qcom,speed0-bin-v0-c1", ("arch/arm64/boot/dts/qcom/*.dtsi", "arch/arm64/boot/dts/qcom/*.dts")),
+        ("REG", "apc1_perfcl_vreg", ("arch/arm64/boot/dts/qcom/*.dtsi",)),
+        ("CLK", "ftbl_gfx3d_clk_src", ("drivers/clk/msm/*.c",)),
+    ):
+        cur = globals()[var]
+        p = root / cur
+        if p.is_file() and needle in p.read_text(encoding="utf-8", errors="replace"):
+            continue
+        for pat in patterns:
+            hit = next((f for f in sorted(root.glob(pat))
+                        if needle in f.read_text(encoding="utf-8", errors="replace")), None)
+            if hit:
+                globals()[var] = str(hit.relative_to(root))
+                print(f"note: {var} resolved to {globals()[var]}")
+                break
+
+ANCHORS = lambda: (
+    (DTS, "qcom,speed0-bin-v0-c1"), (DTS, "qcom,gfxfreq-corner"), (DTS, "qcom,gpu-pwrlevels"),
+    (REG, "apc1_perfcl_vreg"), (REG, "ldo-voltage-ceiling"), (CLK, "gfx3d_clk_src"),
+)
+
+def debug_dump(root: Path) -> None:
+    for rel, needle in ANCHORS():
+        p = root / rel
+        print(f"\n--- {rel} around '{needle}' ---", file=sys.stderr)
+        if not p.is_file():
+            print("(file missing)", file=sys.stderr); continue
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        i = next((n for n, l in enumerate(lines) if needle in l), None)
+        if i is None:
+            print("(anchor not found)", file=sys.stderr); continue
+        for n in range(max(0, i - 6), min(len(lines), i + 14)):
+            print(f"{n + 1:6}| {lines[n]}", file=sys.stderr)
+          
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Patch onclite msm-4.9 for CPU/GPU overclock")
     parser.add_argument("kernel_dir", help="path to the kernel source tree")
@@ -479,7 +518,9 @@ def main() -> int:
     root = Path(args.kernel_dir).resolve()
     if not (root / "arch" / "arm64").is_dir():
         fail(f"not a kernel tree: {root}")
-
+      
+    resolve_paths(root)
+  
     level_name = ALIASES.get(args.level, args.level)
     level = dict(LEVELS[level_name])
     if args.cpu:
@@ -573,4 +614,8 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except PatchError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        try:
+            debug_dump(Path(sys.argv[1]).resolve())
+        except Exception as dump_exc:
+            print(f"(context dump failed: {dump_exc})", file=sys.stderr)
         raise SystemExit(1)
