@@ -92,7 +92,7 @@ jobs:
 
           make -C kernel O=out "${COMMON_ARGS[@]}" onclite-perf_defconfig
 
-          scripts/config --file out/.config \
+          kernel/scripts/config --file out/.config \
             --disable CC_STACKPROTECTOR_STRONG \
             --disable CC_STACKPROTECTOR_REGULAR
           make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
