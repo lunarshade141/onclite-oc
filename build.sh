@@ -21,8 +21,8 @@
 set -euo pipefail
 
 LEVEL="${LEVEL:-safe}"
-BRANCH="${BRANCH:-lineage-21}"
-REPO="${REPO:-https://github.com/LineageOS/android_kernel_xiaomi_onclite.git}"
+BRANCH="${BRANCH:-lineage-24.0}"
+REPO="${REPO:-https://github.com/lunarshade141/android_kernel_xiaomi_onclite.git}"
 WORK="${WORK:-$PWD/work}"
 JOBS="${JOBS:-$(nproc)}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
