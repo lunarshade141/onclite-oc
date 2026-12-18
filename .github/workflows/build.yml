@@ -57,46 +57,64 @@ jobs:
           from pathlib import Path
           import re
 
-          # 1) barrier_nospec: include <linux/nospec.h> in kernel/bpf/core.c
+          # 1) barrier_nospec: include <linux/nospec.h> in core.c
           core = Path("kernel/kernel/bpf/core.c")
           text = core.read_text()
           if "#include <linux/nospec.h>" not in text:
-              marker = "#include <asm/barrier.h>"
-              if marker in text:
-                  text = text.replace(marker, marker + "\n#include <linux/nospec.h>", 1)
+              lines = text.splitlines()
+              for i, line in enumerate(lines):
+                  if line.strip().startswith("#include"):
+                      lines.insert(i + 1, "#include <linux/nospec.h>")
+                      break
               else:
-                  lines = text.splitlines()
-                  inserted = False
-                  for i, line in enumerate(lines):
-                      if line.startswith("#include"):
-                          lines.insert(i + 1, "#include <linux/nospec.h>")
-                          inserted = True
-                          break
-                  if not inserted:
-                      lines.insert(0, "#include <linux/nospec.h>")
-                  text = "\n".join(lines) + "\n"
-              core.write_text(text)
+                  lines.insert(0, "#include <linux/nospec.h>")
+              core.write_text("\n".join(lines) + "\n")
+              print("PATCHED: core.c include <linux/nospec.h>")
 
-          # 2) bpf_jit_blinding_enabled stub for !CONFIG_BPF_JIT
+          # 2) barrier_nospec fallback inline in include/linux/nospec.h
+          nospec = Path("kernel/include/linux/nospec.h")
+          if nospec.exists():
+              text = nospec.read_text()
+              if "static inline void barrier_nospec" not in text:
+                  stub = (
+                      "\n#ifndef barrier_nospec\n"
+                      "static inline void barrier_nospec(void)\n"
+                      "{\n"
+                      "\tasm volatile(\"dsb nsh\" : : : \"memory\");\n"
+                      "}\n"
+                      "#endif\n"
+                  )
+                  idx = text.rfind("#endif")
+                  text = text[:idx] + stub + text[idx:] if idx != -1 else text + stub
+                  nospec.write_text(text)
+                  print("PATCHED: nospec.h barrier_nospec fallback")
+          else:
+              print("WARN: kernel/include/linux/nospec.h not found")
+
+          # 3) bpf_jit_blinding_enabled: replace any existing prototype with proper #ifdef stub
           filt = Path("kernel/include/linux/filter.h")
           text = filt.read_text()
-          if "bpf_jit_blinding_enabled" not in text:
-              stub = (
-                  "\nstatic inline bool bpf_jit_blinding_enabled(struct bpf_prog *prog)\n"
-                  "{\n"
-                  "\treturn false;\n"
-                  "}\n"
-              )
-              m = re.search(
-                  r"static inline bool ebpf_jit_enabled\(void\)\s*\{\s*return false;\s*\}",
-                  text,
-              )
-              if m:
-                  text = text[:m.end()] + stub + text[m.end():]
-              else:
-                  idx = text.rfind("#endif")
-                  text = text[:idx] + stub + text[idx:]
-              filt.write_text(text)
+          # Remove existing declarations/prototypes of bpf_jit_blinding_enabled
+          text = re.sub(
+              r"^.*bpf_jit_blinding_enabled.*\n",
+              "",
+              text,
+              flags=re.MULTILINE,
+          )
+          stub = (
+              "\n#ifdef CONFIG_BPF_JIT\n"
+              "bool bpf_jit_blinding_enabled(struct bpf_prog *prog);\n"
+              "#else\n"
+              "static inline bool bpf_jit_blinding_enabled(struct bpf_prog *prog)\n"
+              "{\n"
+              "\treturn false;\n"
+              "}\n"
+              "#endif\n"
+          )
+          idx = text.rfind("#endif")
+          text = text[:idx] + stub + text[idx:] if idx != -1 else text + stub
+          filt.write_text(text)
+          print("PATCHED: filter.h bpf_jit_blinding_enabled stub")
           PY
 
       - name: Fix BPF jumptable for Clang
