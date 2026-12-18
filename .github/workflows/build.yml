@@ -19,11 +19,20 @@ on:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
         default: ""
+      clang_url:
+        description: "optional: direct URL to a clang-r450784e tarball (overrides the AOSP archive lookup)"
+        required: false
+        default: ""
+
+# pipefail is needed so `make ... | tee` fails the step when make fails
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - name: Checkout patcher
@@ -32,10 +41,13 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
+          # NOTE: the Ubuntu package for `dtc` is called device-tree-compiler.
           sudo apt-get install -y \
-            bc bison build-essential flex libssl-dev libelf-dev \
-            zip unzip python3 device-tree-compiler \
-            binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            bc bison flex build-essential libssl-dev libelf-dev \
+            zip unzip curl git python3 cpio xz-utils lz4 \
+            device-tree-compiler \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
       - name: Clone A17 kernel
         run: |
@@ -44,127 +56,134 @@ jobs:
             https://github.com/lunarshade141/android_kernel_xiaomi_onclite.git kernel
 
       - name: Dry-run the overclock patcher
-        run: |
-          python3 apply_oc.py kernel --level "${{ inputs.level }}" --dry-run
+        run: python3 apply_oc.py kernel --level "${{ inputs.level }}" --dry-run
 
       - name: Apply overclock patches
-        run: |
-          python3 apply_oc.py kernel --level "${{ inputs.level }}"
+        run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
       - name: Fix typec_ssmux_config DTC error
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
           p = Path("kernel/arch/arm64/boot/dts/qcom/msm8953-pinctrl.dtsi")
+          if not p.is_file():
+              print("NOTE: msm8953-pinctrl.dtsi not found, skipping")
+              raise SystemExit(0)
           text = p.read_text()
-
-          # The correct, active node definition from the upstream kernel
-          correct_node = """\
-          typec_ssmux_config: typec_ssmux_config {
-          	mux {
-          		pins = "gpio139";
-          		function = "gpio";
-          	};
-
-          	config {
-          		pins = "gpio139";
-          		drive-strength = <2>;
-          		bias-disable;
-          	};
-          };
-          """
-
-          # Find the commented-out node block and replace it
-          import re
-          # Match the block comment that contains the typec_ssmux_config label
-          pattern = re.compile(
-              r'/\*\s*typec_ssmux_config: typec_ssmux_config\s*\{.*?\}\s*\};?\s*\*/',
-              re.DOTALL,
-          )
-
-          if pattern.search(text):
-              text = pattern.sub(correct_node, text)
-              p.write_text(text)
-              print("PATCHED: typec_ssmux_config node uncommented successfully")
+          # If the node was wrapped in /* ... */, drop the comment markers.
+          new, n = re.subn(
+              r"/\*(\s*typec_ssmux_config:\s*typec_ssmux_config.*?)\*/",
+              r"\1", text, count=1, flags=re.S)
+          if n:
+              p.write_text(new)
+              print("PATCHED: typec_ssmux_config node uncommented")
           else:
-              print("NOTE: typec_ssmux_config comment block not found or already patched")
+              print("NOTE: no commented typec_ssmux_config block (already fine)")
           PY
-      - name: Fix BPF jumptable for Clang
-        run: |
-          # Fix 1: Remove __annotate_jump_table attribute that breaks Clang
-          sed -i 's/__annotate_jump_table//g' kernel/kernel/bpf/core.c
 
-          # Fix 2: Force at least one address-taken label to satisfy Clang's indirect goto check
-          # Add a dummy &&label expression inside __bpf_prog_run
-          sed -i '/static unsigned int ___bpf_prog_run/,/^}/ s/{/{\n\t\tvoid *dummy_label = \&\&default_label;\n\t\t(void)dummy_label;/' kernel/kernel/bpf/core.c
+      - name: Fix BPF attribute for Clang
+        run: |
+          # Only strip the attribute, and only if it is present.
+          # (The old "dummy label" sed injected code after EVERY '{' in the
+          # function and corrupted core.c, so it is gone. Re-add something
+          # targeted only if build.log really shows the indirect-goto error.)
+          if grep -q '__annotate_jump_table' kernel/kernel/bpf/core.c; then
+            sed -i 's/__annotate_jump_table//g' kernel/kernel/bpf/core.c
+            echo "stripped __annotate_jump_table"
+          else
+            echo "no __annotate_jump_table in kernel/bpf/core.c"
+          fi
 
-      - name: Fix typec_ssmux_config DTC error
+      - name: Fetch Clang r450784e (Clang 14)
         run: |
-          sed -i 's|/\*typec_ssmux_config: typec_ssmux_config|typec_ssmux_config: typec_ssmux_config|' kernel/arch/arm64/boot/dts/qcom/msm8953-pinctrl.dtsi
-          sed -i 's|bias-disable; }; }; };\*/|bias-disable; }; }; };|' kernel/arch/arm64/boot/dts/qcom/msm8953-pinctrl.dtsi
-          
-      - name: Fetch Clang (r547379)
-        run: |
-          URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r547379-13174946/clang-r547379.tar.gz"
-          curl -fL --retry 3 -o clang.tar.gz "$URL"
           mkdir -p tc
+          BASE=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive
+          if [ -n "${{ inputs.clang_url }}" ]; then
+            URLS=("${{ inputs.clang_url }}")
+          else
+            URLS=()
+            for ref in android13-release android13-qpr1-release android13-qpr2-release \
+                       android13-qpr3-release master-kernel-build-2022 main-kernel-build-2022; do
+              URLS+=("$BASE/refs/heads/$ref/clang-r450784e.tar.gz")
+            done
+          fi
+          ok=0
+          for u in "${URLS[@]}"; do
+            echo "trying $u"
+            if curl -fsSL --retry 2 -o clang.tar.gz "$u" && tar -tzf clang.tar.gz >/dev/null 2>&1; then
+              ok=1; break
+            fi
+          done
+          [ "$ok" = 1 ] || { echo "::error::could not download clang-r450784e; pass the clang_url input"; exit 1; }
           tar -xzf clang.tar.gz -C tc
-          ls -l tc/bin/clang tc/bin/ld.lld tc/bin/llvm-objdump
+          echo "$PWD/tc/bin" >> "$GITHUB_PATH"
+          ls -l tc/bin/clang
 
       - name: Diagnostics
         run: |
-          export PATH="$PWD/tc/bin:$PATH"
-          df -h
-          free -m
-          ld.lld --version
+          df -h; free -m
           clang --version
+          clang --version | grep -q 'clang version 14' || echo "::warning::clang is not 14.x"
+          aarch64-linux-gnu-gcc --version | head -1
+          dtc --version
+          echo "--- does this Makefile understand LLVM=1? ---"
+          grep -nE '^ifneq \(\$\(LLVM\)|^ifeq \(\$\(LLVM\)|LLVM_IAS' kernel/Makefile || \
+            echo "no LLVM= support in Makefile: LLVM=1 is ignored, CC=clang below does the real work"
+
+      - name: Create make wrapper
+        run: |
+          cat > "$RUNNER_TEMP/kmake" <<'EOF'
+          #!/usr/bin/env bash
+          # No LLVM_IAS=1 anywhere (LLVM_IAS=0 = keep GNU as, the safe choice for 4.9).
+          # LLVM=1 is accepted as requested; on a pure 4.9 Makefile it is ignored,
+          # so CC=clang is passed explicitly. Linking uses GNU ld from binutils.
+          exec make -C "$GITHUB_WORKSPACE/kernel" O=out \
+            ARCH=arm64 SUBARCH=arm64 \
+            LLVM=1 LLVM_IAS=0 \
+            CC=clang \
+            LD=aarch64-linux-gnu-ld \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            DTC_EXT=dtc \
+            KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type" \
+            "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/kmake"
+
+      - name: Configure (onclite-perf_defconfig)
+        run: |
+          "$RUNNER_TEMP/kmake" onclite-perf_defconfig 2>&1 | tee config.log
+
+      - name: Finalize config (no LTO/CFI, olddefconfig)
+        run: |
+          cfg=kernel/out/.config
+          # 4.9 + Clang LTO/CFI/SCS = build failure
+          kernel/scripts/config --file "$cfg" \
+            --disable LTO_CLANG --disable CFI_CLANG --disable SHADOW_CALL_STACK \
+            --disable CC_STACKPROTECTOR_STRONG --disable CC_STACKPROTECTOR_REGULAR \
+            --enable CC_STACKPROTECTOR_NONE
+          # resolve symbols introduced by the 5.4 backports
+          "$RUNNER_TEMP/kmake" olddefconfig 2>&1 | tee -a config.log
+          grep -E 'LTO|CFI|CC_STACKPROTECTOR' "$cfg" | tee -a config.log || true
 
       - name: Build Image.gz-dtb
         run: |
-          export PATH="$PWD/tc/bin:$PATH"
-          dtc --version
-          clang --version
-          ld.lld --version
+          "$RUNNER_TEMP/kmake" -j"$(nproc)" Image.gz-dtb 2>&1 | tee build.log
 
-          COMMON_ARGS=(
-            ARCH=arm64
-            SUBARCH=arm64
-            CC=clang
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            STRIP=llvm-strip
-            CLANG_TRIPLE=aarch64-linux-gnu-
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-            DTC_EXT=/usr/bin/dtc
-            KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type"
-          )
-
-          make -C kernel O=out "${COMMON_ARGS[@]}" onclite-perf_defconfig
-
-          kernel/scripts/config --file kernel/out/.config --disable CC_STACKPROTECTOR_STRONG --disable CC_STACKPROTECTOR_REGULAR --enable CC_STACKPROTECTOR_NONE
-
-          make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
-          make -C kernel O=out "${COMMON_ARGS[@]}" -j1 Image.gz-dtb 2>&1 | tee build.log
-
-      - name: Show first build error
-        if: always()
+      - name: Show the real error (re-run single-threaded)
+        if: failure()
         run: |
-          if [ -f build.log ]; then
-            echo "=== First error lines ==="
-            grep -n -B5 -A10 -m1 "error:" build.log || true
-            echo "=== Last 40 lines ==="
-            tail -40 build.log
-          fi
-
-          ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
+          echo "=== first error lines from the parallel build ==="
+          grep -n -B5 -A12 -m3 -E "error:|\*\*\* \[|Error [0-9]" build.log || true
+          echo "=== single-threaded re-run (finishes fast: finished objects are cached) ==="
+          "$RUNNER_TEMP/kmake" -j1 V=1 Image.gz-dtb 2>&1 | tee build-j1.log | tail -80 || true
 
       - name: Package AnyKernel3 zip
         run: |
+          ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp anykernel.sh ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
@@ -185,6 +204,18 @@ jobs:
             kernel/out/arch/arm64/boot/Image.gz-dtb \
             "boot-onclite-oc-${{ inputs.level }}.img"
           ls -lh "boot-onclite-oc-${{ inputs.level }}.img"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ inputs.level }}
+          path: |
+            config.log
+            build.log
+            build-j1.log
+            kernel/out/.config
+          if-no-files-found: ignore
 
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
