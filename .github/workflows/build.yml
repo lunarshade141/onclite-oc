@@ -52,7 +52,7 @@ jobs:
       - name: Fetch AOSP Clang
         run: |
            CLANG_VER="clang-r596125"
-           URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android-17.0.0_r1/clang-r584948.tar.gz"
+           URL="https://github.com/bachnxuan/aosp_clang_mirror/releases/download/clang-r596125-15682573/clang-r596125.tar.gz"
            curl -fL --retry 3 -o clang.tar.gz "$URL"
            mkdir -p tc
            tar -xzf clang.tar.gz -C tc
