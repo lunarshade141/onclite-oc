@@ -95,7 +95,7 @@ jobs:
                    # Correct path from repo root:
           kernel/scripts/config --file kernel/out/.config \
             --disable CC_STACKPROTECTOR_STRONG \
-            --disable CC_STACKPROTECTOR_REGULAR
+            --disable CC_STACKPROTECTOR_REGULAR\
             --enable CC_STACKPROTECTOR_NONE
           make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
           make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" Image.gz-dtb
