@@ -110,7 +110,17 @@ jobs:
           kernel/scripts/config --file kernel/out/.config --disable CC_STACKPROTECTOR_STRONG --disable CC_STACKPROTECTOR_REGULAR --enable CC_STACKPROTECTOR_NONE
 
           make -C kernel O=out "${COMMON_ARGS[@]}" olddefconfig
-          make -C kernel O=out "${COMMON_ARGS[@]}" -j"$(nproc)" Image.gz-dtb
+          make -C kernel O=out "${COMMON_ARGS[@]}" -j1 Image.gz-dtb 2>&1 | tee build.log
+
+      - name: Show first build error
+        if: always()
+        run: |
+          if [ -f build.log ]; then
+            echo "=== First error lines ==="
+            grep -n -B5 -A10 -m1 "error:" build.log || true
+            echo "=== Last 40 lines ==="
+            tail -40 build.log
+          fi
 
           ls -lh kernel/out/arch/arm64/boot/Image.gz-dtb
 
