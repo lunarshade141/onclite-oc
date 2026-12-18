@@ -51,6 +51,54 @@ jobs:
         run: |
           python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
+      - name: Fix A17 BPF link symbols
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          # 1) barrier_nospec: include <linux/nospec.h> in kernel/bpf/core.c
+          core = Path("kernel/kernel/bpf/core.c")
+          text = core.read_text()
+          if "#include <linux/nospec.h>" not in text:
+              marker = "#include <asm/barrier.h>"
+              if marker in text:
+                  text = text.replace(marker, marker + "\n#include <linux/nospec.h>", 1)
+              else:
+                  lines = text.splitlines()
+                  inserted = False
+                  for i, line in enumerate(lines):
+                      if line.startswith("#include"):
+                          lines.insert(i + 1, "#include <linux/nospec.h>")
+                          inserted = True
+                          break
+                  if not inserted:
+                      lines.insert(0, "#include <linux/nospec.h>")
+                  text = "\n".join(lines) + "\n"
+              core.write_text(text)
+
+          # 2) bpf_jit_blinding_enabled stub for !CONFIG_BPF_JIT
+          filt = Path("kernel/include/linux/filter.h")
+          text = filt.read_text()
+          if "bpf_jit_blinding_enabled" not in text:
+              stub = (
+                  "\nstatic inline bool bpf_jit_blinding_enabled(struct bpf_prog *prog)\n"
+                  "{\n"
+                  "\treturn false;\n"
+                  "}\n"
+              )
+              m = re.search(
+                  r"static inline bool ebpf_jit_enabled\(void\)\s*\{\s*return false;\s*\}",
+                  text,
+              )
+              if m:
+                  text = text[:m.end()] + stub + text[m.end():]
+              else:
+                  idx = text.rfind("#endif")
+                  text = text[:idx] + stub + text[idx:]
+              filt.write_text(text)
+          PY
+
       - name: Fix BPF jumptable for Clang
         run: |
           # Fix 1: Remove __annotate_jump_table attribute that breaks Clang
