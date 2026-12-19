@@ -53,6 +53,9 @@ PATCH_ARGS=(--level "$LEVEL")
 [ -n "${CPU:-}" ] && PATCH_ARGS+=(--cpu "$CPU")
 python3 "$SCRIPT_DIR/apply_oc.py" "$WORK/kernel" "${PATCH_ARGS[@]}"
 
+say "fixing backported BPF code"
+python3 "$SCRIPT_DIR/fix_build.py" backports "$WORK/kernel"
+
 # ---- toolchain: Clang r450784e (Clang 14) -----------------------------------
 if [ -n "${CLANG_DIR:-}" ]; then
     export PATH="$CLANG_DIR/bin:$PATH"
@@ -84,7 +87,7 @@ MAKE_ARGS=(
     CROSS_COMPILE=aarch64-linux-gnu-
     CROSS_COMPILE_ARM32=arm-linux-gnueabi-
     DTC_EXT=dtc
-    KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type"
+    KCFLAGS="-gdwarf-4 -Wno-error -Wno-unknown-warning-option -Wno-error=unused-command-line-argument -Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=unused-variable -Wno-error=array-bounds -Wno-error=return-type"
 )
 
 cd "$WORK/kernel"
@@ -98,6 +101,15 @@ scripts/config --file out/.config \
 
 say "olddefconfig (resolve symbols from the 5.4 backports)"
 make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$WORK/config.log"
+
+say "building DTBs (dropping unrelated boards that cannot compile)"
+ok=0
+for _ in 1 2 3 4 5 6 7 8; do
+    if make -k -j"$JOBS" dtbs "${MAKE_ARGS[@]}" > "$WORK/dtbs.log" 2>&1; then ok=1; break; fi
+    python3 "$SCRIPT_DIR/fix_build.py" prune "$WORK/kernel" "$WORK/dtbs.log" && continue
+    break
+done
+[ "$ok" = 1 ] || { grep -n -B2 -A4 -E "ERROR|error:" "$WORK/dtbs.log" | head -60; die "dtbs failed (see $WORK/dtbs.log)"; }
 
 say "building Image.gz-dtb"
 make -j"$JOBS" Image.gz-dtb "${MAKE_ARGS[@]}" 2>&1 | tee "$WORK/build.log"
