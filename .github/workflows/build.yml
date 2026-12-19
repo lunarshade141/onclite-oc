@@ -141,12 +141,19 @@ jobs:
           #!/usr/bin/env bash
           # No LLVM_IAS=1 anywhere (LLVM_IAS=0 = keep GNU as, the safe choice for 4.9).
           # LLVM=1 is accepted as requested; on a pure 4.9 Makefile it is ignored,
-          # so CC=clang is passed explicitly. Linking uses GNU ld from binutils.
+          # so CC=clang is passed explicitly. Linking AND every binutils tool (ar, nm,
+          # objcopy, ...) are the GNU ones: llvm-objcopy cannot read a GNU-ld vmlinux.
           exec make -C "$GITHUB_WORKSPACE/kernel" O=out \
             ARCH=arm64 SUBARCH=arm64 \
             LLVM=1 LLVM_IAS=0 \
             CC=clang \
             LD=aarch64-linux-gnu-ld \
+            AR=aarch64-linux-gnu-ar \
+            NM=aarch64-linux-gnu-nm \
+            OBJCOPY=aarch64-linux-gnu-objcopy \
+            OBJDUMP=aarch64-linux-gnu-objdump \
+            STRIP=aarch64-linux-gnu-strip \
+            READELF=aarch64-linux-gnu-readelf \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
@@ -172,24 +179,17 @@ jobs:
           "$RUNNER_TEMP/kmake" olddefconfig 2>&1 | tee -a config.log
           grep -E 'LTO|CFI|CC_STACKPROTECTOR' "$cfg" | tee -a config.log || true
 
-      - name: Build DTBs (drop unrelated boards that cannot compile)
-        run: |
-          ok=0
-          for i in 1 2 3 4 5 6 7 8; do
-            if "$RUNNER_TEMP/kmake" -k -j"$(nproc)" dtbs > dtbs.log 2>&1; then ok=1; break; fi
-            # removes failing non-sdm632 boards from the Makefile; exit 3 = nothing removable
-            if python3 fix_build.py prune kernel dtbs.log; then continue; fi
-            break
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::dtbs failed for a reason other than unrelated boards"
-            grep -n -B2 -A4 -E "ERROR|error:" dtbs.log | head -60
-            exit 1
-          fi
-
       - name: Build Image.gz-dtb
         run: |
-          "$RUNNER_TEMP/kmake" -j"$(nproc)" Image.gz-dtb 2>&1 | tee build.log
+          # -k: report every failing target in one pass. Boards that cannot compile
+          # (unrelated, non-sdm632) are pruned from the dts Makefile and the build retried.
+          ok=0
+          for i in 1 2 3 4 5 6; do
+            if "$RUNNER_TEMP/kmake" -k -j"$(nproc)" Image.gz-dtb 2>&1 | tee build.log; then ok=1; break; fi
+            if python3 fix_build.py prune kernel build.log; then continue; fi
+            break
+          done
+          [ "$ok" = 1 ]
 
       - name: Show the real error (re-run single-threaded)
         if: failure()
@@ -232,7 +232,6 @@ jobs:
             config.log
             build.log
             build-j1.log
-            dtbs.log
             kernel/out/.config
           if-no-files-found: ignore
 
