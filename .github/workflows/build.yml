@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       level:
-        description: "safe = 2.016 GHz + GPU 725 | high = 2.208 GHz + GPU 800 | max = 2.208 GHz @1.10V + GPU 825"
+        description: "stock = NO overclock patches (bisect build) | safe = 2.016 GHz + GPU 725 | high = 2.208 GHz + GPU 800 | max = 2.208 GHz @1.10V + GPU 825"
         required: true
         default: high
         type: choice
         options:
+          - stock
           - max
           - high
           - safe
@@ -19,6 +20,14 @@ on:
         description: "optional: direct URL to a stock boot.img (or ROM zip). When set, the run also produces a repacked boot .img"
         required: false
         default: ""
+      tools:
+        description: "linker/binutils: gnu = GNU ld + binutils (default) | llvm = ld.lld + llvm-* tools"
+        required: false
+        default: gnu
+        type: choice
+        options:
+          - gnu
+          - llvm
       clang_url:
         description: "optional: direct URL to a clang-r450784e tarball (overrides the AOSP archive lookup)"
         required: false
@@ -56,9 +65,11 @@ jobs:
             https://github.com/lunarshade141/android_kernel_xiaomi_onclite.git kernel
 
       - name: Dry-run the overclock patcher
+        if: inputs.level != 'stock'
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}" --dry-run
 
       - name: Apply overclock patches
+        if: inputs.level != 'stock'
         run: python3 apply_oc.py kernel --level "${{ inputs.level }}"
 
       - name: Fix typec_ssmux_config DTC error
@@ -137,23 +148,24 @@ jobs:
 
       - name: Create make wrapper
         run: |
+          if [ "${{ inputs.tools }}" = llvm ]; then
+            echo "export KTOOLS='LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip READELF=llvm-readelf'" > "$RUNNER_TEMP/ktools.env"
+          else
+            echo "export KTOOLS='LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump STRIP=aarch64-linux-gnu-strip READELF=aarch64-linux-gnu-readelf'" > "$RUNNER_TEMP/ktools.env"
+          fi
+          cat "$RUNNER_TEMP/ktools.env"
           cat > "$RUNNER_TEMP/kmake" <<'EOF'
           #!/usr/bin/env bash
           # No LLVM_IAS=1 anywhere (LLVM_IAS=0 = keep GNU as, the safe choice for 4.9).
           # LLVM=1 is accepted as requested; on a pure 4.9 Makefile it is ignored,
           # so CC=clang is passed explicitly. Linking AND every binutils tool (ar, nm,
           # objcopy, ...) are the GNU ones: llvm-objcopy cannot read a GNU-ld vmlinux.
+          source "$RUNNER_TEMP/ktools.env"
           exec make -C "$GITHUB_WORKSPACE/kernel" O=out \
             ARCH=arm64 SUBARCH=arm64 \
             LLVM=1 LLVM_IAS=0 \
             CC=clang \
-            LD=aarch64-linux-gnu-ld \
-            AR=aarch64-linux-gnu-ar \
-            NM=aarch64-linux-gnu-nm \
-            OBJCOPY=aarch64-linux-gnu-objcopy \
-            OBJDUMP=aarch64-linux-gnu-objdump \
-            STRIP=aarch64-linux-gnu-strip \
-            READELF=aarch64-linux-gnu-readelf \
+            $KTOOLS \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
