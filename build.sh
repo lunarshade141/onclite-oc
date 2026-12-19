@@ -83,6 +83,12 @@ MAKE_ARGS=(
     LLVM_IAS=0
     CC=clang
     LD=aarch64-linux-gnu-ld
+    AR=aarch64-linux-gnu-ar
+    NM=aarch64-linux-gnu-nm
+    OBJCOPY=aarch64-linux-gnu-objcopy
+    OBJDUMP=aarch64-linux-gnu-objdump
+    STRIP=aarch64-linux-gnu-strip
+    READELF=aarch64-linux-gnu-readelf
     CLANG_TRIPLE=aarch64-linux-gnu-
     CROSS_COMPILE=aarch64-linux-gnu-
     CROSS_COMPILE_ARM32=arm-linux-gnueabi-
@@ -102,17 +108,15 @@ scripts/config --file out/.config \
 say "olddefconfig (resolve symbols from the 5.4 backports)"
 make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a "$WORK/config.log"
 
-say "building DTBs (dropping unrelated boards that cannot compile)"
+say "building Image.gz-dtb"
 ok=0
-for _ in 1 2 3 4 5 6 7 8; do
-    if make -k -j"$JOBS" dtbs "${MAKE_ARGS[@]}" > "$WORK/dtbs.log" 2>&1; then ok=1; break; fi
-    python3 "$SCRIPT_DIR/fix_build.py" prune "$WORK/kernel" "$WORK/dtbs.log" && continue
+for _ in 1 2 3 4 5 6; do
+    if make -k -j"$JOBS" Image.gz-dtb "${MAKE_ARGS[@]}" 2>&1 | tee "$WORK/build.log"; then ok=1; break; fi
+    # drop unrelated boards that cannot compile (never sdm632*) and retry
+    python3 "$SCRIPT_DIR/fix_build.py" prune "$WORK/kernel" "$WORK/build.log" && continue
     break
 done
-[ "$ok" = 1 ] || { grep -n -B2 -A4 -E "ERROR|error:" "$WORK/dtbs.log" | head -60; die "dtbs failed (see $WORK/dtbs.log)"; }
-
-say "building Image.gz-dtb"
-make -j"$JOBS" Image.gz-dtb "${MAKE_ARGS[@]}" 2>&1 | tee "$WORK/build.log"
+[ "$ok" = 1 ] || die "build failed, see $WORK/build.log"
 
 IMAGE="$WORK/kernel/out/arch/arm64/boot/Image.gz-dtb"
 [ -f "$IMAGE" ] || die "build finished but $IMAGE is missing (see $WORK/build.log)"
